@@ -472,13 +472,27 @@ async function refreshDevices() {
     if ([...sel.options].some(o => o.value === S[id])) sel.value = S[id];
     else { if (S[id] && list.length) missing.add(id); S[id] = sel.value; unset.add(id); }
   }
-  // First run (or B's device went missing): if B landed on A's headset and a second one exists, give B the other.
-  if (unset.has('micB') && S.micB === S.micA) {
-    const sel = $('#micB'), other = [...sel.options].find(o => o.value !== S.micA && o.textContent.replace(/ #\d+$/, '') === sel.selectedOptions[0]?.textContent.replace(/ #\d+$/, ''));
-    if (other) { S.micB = sel.value = other.value; const out = matchingOutput(S.micB); if (out) S.outB = $('#outB').value = out; }
-  }
-  if (unset.has('micA') || unset.has('micB')) {
-    for (const [mic, out] of Object.entries(PAIR)) { const m = matchingOutput(S[mic]); if (m && unset.has(out)) S[out] = document.getElementById(out).value = m; }
+  // Choose devices for anything not picked yet. With two identical headsets, A gets #1 and B gets #2;
+  // otherwise both start on the Mac's default input.
+  const inputs = DEVS.filter(d => d.kind === 'audioinput');
+  if (inputs.length) {
+    const setSel = (id, v) => { if (v) S[id] = document.getElementById(id).value = v; };
+    const byName = {};
+    for (const d of inputs) { const n = names.get(d).replace(/ (#\d+|\(\d+\))$/, ''); (byName[n] = byName[n] || []).push(d); }
+    const twins = Object.values(byName).find(l => l.length >= 2);
+    const sysAlias = all.find(d => d.kind === 'audioinput' && d.deviceId === 'default');
+    const sysIn = sysAlias && (inputs.find(d => d.groupId && d.groupId === sysAlias.groupId) || inputs.find(d => sysAlias.label.endsWith(d.label)));
+    if (twins) {
+      if (unset.has('micA')) setSel('micA', (twins.find(d => d.deviceId !== S.micB) || twins[0]).deviceId);
+      if (unset.has('micB')) setSel('micB', (twins.find(d => d.deviceId !== S.micA) || twins[0]).deviceId);
+    } else {
+      if (unset.has('micA')) setSel('micA', (sysIn || inputs[0]).deviceId);
+      if (unset.has('micB')) setSel('micB', (sysIn || inputs[0]).deviceId);
+    }
+    for (const [mic, out] of Object.entries(PAIR)) {
+      const m = matchingOutput(S[mic]);
+      if (m && (unset.has(out) || unset.has(mic))) setSel(out, m);
+    }
   }
   save();
   checkDevices();
@@ -506,7 +520,17 @@ function checkDevices() {
 
 // --- Mic test: live level bars next to each mic choice -----------------------
 let micTest = null;
+// Chrome hides device IDs until mic permission is granted. Get permission (and the real device list)
+// before opening any mic, so each person gets their own headset rather than the system default.
+async function ensureDeviceAccess() {
+  if (DEVS.some(d => d.kind === 'audioinput')) return;
+  const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+  s.getTracks().forEach(t => t.stop());
+  await refreshDevices();
+}
+
 async function startMicTest() {
+  await ensureDeviceAccess();
   stopMicTest(false);
   const t = micTest = { ctx: new AudioContext(), streams: [], bars: [] };
   try {
@@ -570,9 +594,7 @@ $('#swapAB').addEventListener('click', () => {
 
 $('#grant').addEventListener('click', async () => {
   try {
-    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-    s.getTracks().forEach(t => t.stop());
-    await refreshDevices();
+    await ensureDeviceAccess();
     setStatus('Microphone access granted. Choose devices, then press Start.');
   } catch (e) { setStatus('Microphone access was blocked: ' + e.message, 'err'); }
 });
@@ -668,6 +690,7 @@ async function start() {
   engine = { ctxs: [], streams: [], shifters: [], trims: [], levels: [], meters: {}, filters: [] };
   setStatus('Starting…');
 
+  await ensureDeviceAccess();
   if (S.experience === 'solo') return startSolo();
 
   // 1. Microphones
@@ -714,7 +737,9 @@ async function start() {
     warn = ' Warning: the interface delivered only 1 input channel, so B will be silent.';
   if (!streams.stereo && streams.A === streams.B) warn += ' Warning: both people are on the same mic.';
   if (S.outputMode === 'two' && S.outA === S.outB) warn += ' Warning: both people are on the same headphones.';
-  setStatus('Running. Put on the headphones and talk.' + warn, warn ? 'err' : 'ok');
+  const label = id => { const o = document.getElementById(id).selectedOptions[0]; return o ? o.textContent : 'default'; };
+  const using = streams.stereo ? '' : ` Mics: A = ${label('micA')}, B = ${label('micB')}.`;
+  setStatus('Running.' + using + warn, warn ? 'err' : 'ok');
   showLatency();
 }
 
