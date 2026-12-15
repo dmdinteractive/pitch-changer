@@ -15,7 +15,7 @@ struct SetupView: View {
                     ForEach(model.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.ink) }
                     if !solo { Button("Swap A ⇄ B") { model.swapPeople() }.buttonStyle(InkButtonStyle()) }
                 } footer: {
-                    Text("Identical headsets are numbered by the USB port they're plugged into, and a headset's mic and headphones share a number. Picking a mic also picks that headset's headphones. While running, talk into a headset to see its mic level move, and use Beep to hear which headphones play.")
+                    Text("Identical headsets are numbered by the USB port they're plugged into, and a headset's mic and headphones share a number. Picking a mic also picks that headset's headphones. While running, talk into a headset to see its mic level move, and use Beep to hear which headphones play. Headphone volume is the headset's own macOS volume; the app puts it back to this level whenever audio starts. Use Extra boost only if 100% is still too quiet: a limiter stops loud voices from clipping, but a big boost squashes shouts.")
                 }
             }
 
@@ -89,6 +89,15 @@ struct SetupView: View {
                 Picker("Channels", selection: outChannels(who)) {
                     ForEach(channelOptions(d.outputChannels), id: \.self) { o in Text(o.label).tag(o.pair) }
                 }
+            }
+            if let current = model.headphoneVolume(who) {
+                slider("Headphone volume",
+                       Binding(get: { (who == 0 ? model.settings.headphoneVolumeA : model.settings.headphoneVolumeB) ?? current },
+                               set: { model.setHeadphoneVolume(who, $0) }),
+                       0...1) { "\(Int(($0 * 100).rounded()))%" }
+            }
+            slider("Extra boost", who == 0 ? $model.settings.boostA : $model.settings.boostB, 0...12, step: 1) {
+                $0 == 0 ? "off" : "+\(Int($0)) dB"
             }
             slider("Mic trim", who == 0 ? $model.settings.trimA : $model.settings.trimB, 0...4) { String(format: "%.2f×", $0) }
             LabeledContent("Mic level") {

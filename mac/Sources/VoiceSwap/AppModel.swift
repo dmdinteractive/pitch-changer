@@ -96,6 +96,8 @@ final class AppModel: ObservableObject {
         (s.micA, s.micB) = (s.micB, s.micA)
         (s.outA, s.outB) = (s.outB, s.outA)
         (s.trimA, s.trimB) = (s.trimB, s.trimA)
+        (s.headphoneVolumeA, s.headphoneVolumeB) = (s.headphoneVolumeB, s.headphoneVolumeA)
+        (s.boostA, s.boostB) = (s.boostB, s.boostA)
         settings = s
     }
 
@@ -181,6 +183,7 @@ final class AppModel: ObservableObject {
 
     private func startAudio() throws {
         let plan = try makePlan()
+        applyHeadphoneVolume(0); applyHeadphoneVolume(1)
         // Every device involved, clock (person A's headphones) first, each listed once.
         var order: [AudioDevice] = []
         for d in [plan.out[0]?.0, plan.mic[0]?.0, plan.mic[1]?.0, plan.out[1]?.0].compactMap({ $0 })
@@ -259,6 +262,8 @@ final class AppModel: ObservableObject {
 
     private func settingsChanged(from old: Settings) {
         settings.save()
+        if old.headphoneVolumeA != settings.headphoneVolumeA || old.outA != settings.outA { applyHeadphoneVolume(0) }
+        if old.headphoneVolumeB != settings.headphoneVolumeB || old.outB != settings.outB { applyHeadphoneVolume(1) }
         if running && old.routingSignature != settings.routingSignature { restartSoon() }
         if old.range != settings.range { applyKnobs() }
         applyAll()
@@ -271,7 +276,34 @@ final class AppModel: ObservableObject {
         vs_set_levels(engine, Float(s.selfLevel), Float(s.otherLevel), Float(s.trimA), Float(s.trimB))
         vs_set_noise(engine, s.rumble ? 1 : 0, Float(s.gateDb <= -70 ? -100 : s.gateDb))
         vs_set_grain(engine, Float(s.grainMs))
+        vs_set_boost(engine, 0, Float(pow(10, s.boostA / 20)))
+        vs_set_boost(engine, 1, Float(pow(10, s.boostB / 20)))
         applyKnobs()
+    }
+
+    // MARK: Headphone volume (the macOS volume of each headset)
+
+    private func headphoneTarget(_ who: Int) -> (AudioDevice, [Int])? {
+        guard let out = who == 0 ? settings.outA : settings.outB, let d = device(out.uid) else { return nil }
+        return (d, [out.left, out.right])
+    }
+
+    /// The headphones' volume as macOS has it right now, or nil if they have no volume control.
+    func headphoneVolume(_ who: Int) -> Double? {
+        guard let (d, ch) = headphoneTarget(who) else { return nil }
+        return CA.outputVolume(d.id, channels: ch)
+    }
+
+    func setHeadphoneVolume(_ who: Int, _ v: Double) {
+        if who == 0 { settings.headphoneVolumeA = v } else { settings.headphoneVolumeB = v }
+    }
+
+    /// Puts the saved volume on the headset, so the exhibit always comes up at the same loudness.
+    private func applyHeadphoneVolume(_ who: Int) {
+        guard let v = who == 0 ? settings.headphoneVolumeA : settings.headphoneVolumeB,
+              let (d, ch) = headphoneTarget(who) else { return }
+        CA.setOutputVolume(d.id, v, channels: ch)
+        objectWillChange.send()
     }
 
     private func applyKnobs() {

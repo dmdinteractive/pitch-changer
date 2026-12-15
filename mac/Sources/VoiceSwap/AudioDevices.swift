@@ -98,6 +98,50 @@ enum CA {
     }
 
     /// All usable devices, with identical ones numbered by USB position.
+    /// Output volume elements: the main one if the device has it, otherwise one per channel.
+    private static func volumeElements(_ id: AudioDeviceID, channels only: [Int]? = nil) -> [UInt32] {
+        func has(_ el: UInt32) -> Bool {
+            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                               mScope: kAudioDevicePropertyScopeOutput, mElement: el)
+            var settable: DarwinBoolean = false
+            return AudioObjectHasProperty(id, &a) && AudioObjectIsPropertySettable(id, &a, &settable) == noErr && settable.boolValue
+        }
+        if has(kAudioObjectPropertyElementMain) { return [kAudioObjectPropertyElementMain] }
+        let all = (1...UInt32(max(1, channels(id, input: false)))).filter(has)
+        guard let only else { return all }
+        // Per-channel controls: just this person's ears, so two people sharing one device keep their own volume.
+        let mine = all.filter { only.contains(Int($0) - 1) }
+        return mine.isEmpty ? all : mine
+    }
+
+    /// The device's macOS output volume, 0...1, or nil if it has no volume control.
+    static func outputVolume(_ id: AudioDeviceID, channels: [Int]? = nil) -> Double? {
+        let els = volumeElements(id, channels: channels)
+        guard !els.isEmpty else { return nil }
+        let vals: [Double] = els.compactMap { el in
+            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                               mScope: kAudioDevicePropertyScopeOutput, mElement: el)
+            var v: Float32 = 0
+            var size = UInt32(MemoryLayout<Float32>.size)
+            return AudioObjectGetPropertyData(id, &a, 0, nil, &size, &v) == noErr ? Double(v) : nil
+        }
+        return vals.max()
+    }
+
+    /// Sets the macOS output volume on every channel and unmutes the device.
+    static func setOutputVolume(_ id: AudioDeviceID, _ volume: Double, channels: [Int]? = nil) {
+        var v = Float32(max(0, min(1, volume)))
+        for el in volumeElements(id, channels: channels) {
+            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                               mScope: kAudioDevicePropertyScopeOutput, mElement: el)
+            AudioObjectSetPropertyData(id, &a, 0, nil, UInt32(MemoryLayout<Float32>.size), &v)
+        }
+        var m = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute,
+                                           mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var zero: UInt32 = 0
+        if AudioObjectHasProperty(id, &m) { AudioObjectSetPropertyData(id, &m, 0, nil, UInt32(MemoryLayout<UInt32>.size), &zero) }
+    }
+
     static func listDevices() -> [AudioDevice] {
         var list: [AudioDevice] = []
         for id in deviceIDs() {

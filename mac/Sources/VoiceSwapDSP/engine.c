@@ -134,7 +134,7 @@ static inline float bq(biquad *q, float x) {
 static inline float soft(float x) {
     float a = fabsf(x);
     if (a < 0.6f) return x;
-    float y = 0.6f + 0.4f * tanhf((a - 0.6f) / 0.4f);
+    float y = 0.6f + 0.35f * tanhf((a - 0.6f) / 0.35f);   // never above 0.95, so boosted shouts can't clip
     return x < 0 ? -y : y;
 }
 
@@ -143,7 +143,7 @@ struct vs_engine {
     double sr;
     _Atomic int mic[2], outL[2], outR[2];
     _Atomic int solo, both, rumble;
-    _Atomic float semis[2], self_level, other_level, trim[2], gate_db, grain_ms;
+    _Atomic float semis[2], self_level, other_level, trim[2], boost[2], gate_db, grain_ms;
     _Atomic int beep_req[2];
     _Atomic float meter_db[2], out_peak[2];
     _Atomic int gate_open[2];
@@ -153,7 +153,7 @@ struct vs_engine {
     gate gt[2];
     biquad hp[2];
     float clean[2][BLOCK], shifted[2][BLOCK], mix[2][BLOCK];
-    float trimS[2], selfS, otherS;
+    float trimS[2], boostS[2], selfS, otherS;
     double meter_ms[2], peak[2];
     int beep_left[2];
     double beep_phase[2];
@@ -169,6 +169,7 @@ vs_engine *vs_create(double sr) {
         hp_init(&e->hp[v], sr, 100);
         sti(&e->mic[v], -1); sti(&e->outL[v], -1); sti(&e->outR[v], -1);
         stf(&e->trim[v], 1); e->trimS[v] = 1;
+        stf(&e->boost[v], 1); e->boostS[v] = 1;
         stf(&e->meter_db[v], -120);
     }
     sti(&e->both, 1); sti(&e->rumble, 1);
@@ -187,6 +188,10 @@ void vs_set_routing(vs_engine *e, int ma, int mb, int al, int ar, int bl, int br
 }
 void vs_set_mode(vs_engine *e, int solo, int both) { sti(&e->solo, solo); sti(&e->both, both); }
 void vs_set_semitones(vs_engine *e, int who, float st) { stf(&e->semis[who & 1], st); }
+void vs_set_boost(vs_engine *e, int who, float gain) {
+    if (who >= 0 && who < 2) stf(&e->boost[who], gain < 0 ? 0 : gain > 8 ? 8 : gain);
+}
+
 void vs_set_levels(vs_engine *e, float self, float other, float ta, float tb) {
     stf(&e->self_level, self); stf(&e->other_level, other); stf(&e->trim[0], ta); stf(&e->trim[1], tb);
 }
@@ -255,8 +260,13 @@ static void process_block(vs_engine *e, const float *const *in, int num_in, floa
                 e->beep_phase[x] += 2 * M_PI * f / e->sr;
             }
         }
+        float b0 = e->boostS[x], b1 = b0 + (ldf(&e->boost[x]) - b0) * gsm;
+        e->boostS[x] = b1;
         double pk = 0;
-        for (int k = 0; k < n; k++) { m[k] = soft(m[k]); float a = fabsf(m[k]); if (a > pk) pk = a; }
+        for (int k = 0; k < n; k++) {
+            m[k] = soft(m[k] * (b0 + (b1 - b0) * k / n));
+            float a = fabsf(m[k]); if (a > pk) pk = a;
+        }
         e->peak[x] = pk > e->peak[x] * decay ? pk : e->peak[x] * decay;
         stf(&e->out_peak[x], (float)e->peak[x]);
     }

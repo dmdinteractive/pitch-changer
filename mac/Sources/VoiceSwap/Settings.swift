@@ -22,6 +22,12 @@ struct Settings: Codable, Equatable {
     var otherLevel = 1.0
     var trimA = 1.0
     var trimB = 1.0
+    /// macOS volume of each person's headphones, 0...1; nil = leave it as macOS has it.
+    var headphoneVolumeA: Double?
+    var headphoneVolumeB: Double?
+    /// Digital boost on what each person hears, in dB (0...12).
+    var boostA = 0.0
+    var boostB = 0.0
     var grainMs = 40.0
 
     var rumble = true
@@ -43,8 +49,14 @@ struct Settings: Codable, Equatable {
     private static let key = "settings.v1"
 
     static func load() -> Settings {
+        // Saved values over the defaults, so settings added in a newer version don't wipe the old ones.
         guard let data = UserDefaults.standard.data(forKey: key),
-              let s = try? JSONDecoder().decode(Settings.self, from: data) else { return Settings() }
+              let saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let defaultsData = try? JSONEncoder().encode(Settings()),
+              var merged = try? JSONSerialization.jsonObject(with: defaultsData) as? [String: Any] else { return Settings() }
+        merged.merge(saved) { _, new in new }
+        guard let mergedData = try? JSONSerialization.data(withJSONObject: merged),
+              let s = try? JSONDecoder().decode(Settings.self, from: mergedData) else { return Settings() }
         return s
     }
 

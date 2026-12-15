@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let path = arguments[i + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                 if arguments.contains("--guest") { AppModel.shared.operatorMode = false }
+                if arguments.contains("--setup") { AppModel.shared.operatorMode = true }
                 if let v = arguments.firstIndex(of: "--knobs"), v + 2 < arguments.count {
                     AppModel.shared.setKnob(0, Double(arguments[v + 1]) ?? 0); AppModel.shared.setKnob(1, Double(arguments[v + 2]) ?? 0)
                 }

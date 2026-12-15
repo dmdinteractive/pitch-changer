@@ -104,7 +104,27 @@ enum SelfTest {
             check(want ? level > -1 : level < -8, String(format: "rumble filter at %.0f Hz: %.1f dB", f, level))
         }
 
-        // 5. Speed: how much of real time the engine uses for two people.
+        // 5. Boost: +12 dB on Person B only makes B's headphones 4x louder; A's stay the same.
+        do {
+            let e = vs_create(sr)!; defer { vs_destroy(e) }
+            vs_set_routing(e, 0, 1, 0, 0, 1, 1); vs_set_mode(e, 0, 1); vs_set_levels(e, 0, 1, 1, 1); vs_set_noise(e, 0, -100)
+            vs_set_boost(e, 1, 4)
+            let out = run(e, seconds: 1) { c, i in Float(0.05 * sin(2 * .pi * (c == 0 ? 220 : 330) * Double(i) / sr)) }
+            let a = db(rms(out[0], 0.5, 1) / (0.05 / 2.0.squareRoot())), b = db(rms(out[1], 0.5, 1) / (0.05 / 2.0.squareRoot()))
+            check(abs(a) < 0.5 && abs(b - 12) < 0.5, String(format: "boost: A %+.1f dB, B %+.1f dB (want 0 and +12)", a, b))
+        }
+
+        // 6. Loud voice with full boost stays under full scale.
+        do {
+            let e = vs_create(sr)!; defer { vs_destroy(e) }
+            vs_set_routing(e, 0, 1, 0, 0, 1, 1); vs_set_mode(e, 0, 1); vs_set_levels(e, 1, 1, 1, 1); vs_set_noise(e, 0, -100)
+            vs_set_boost(e, 0, 4)
+            let out = run(e, seconds: 1) { c, i in Float(0.5 * sin(2 * .pi * 200 * Double(i) / sr)) }
+            let peak = out[0].map { abs($0) }.max() ?? 0
+            check(peak <= 0.951, String(format: "limiter keeps a boosted shout under full scale (peak %.2f)", peak))
+        }
+
+        // 7. Speed: how much of real time the engine uses for two people.
         do {
             let e = vs_create(sr)!; defer { vs_destroy(e) }
             vs_set_routing(e, 0, 1, 0, 1, 2, 3); vs_set_mode(e, 0, 1); vs_set_semitones(e, 0, 7); vs_set_semitones(e, 1, -5)
