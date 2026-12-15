@@ -1,0 +1,4 @@
+module VoiceSwapDSP {
+    header "voiceswap.h"
+    export *
+}
