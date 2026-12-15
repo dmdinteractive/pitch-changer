@@ -106,6 +106,7 @@
   <div class="grid">
     <fieldset>
       <legend>Microphones</legend>
+      <p class="warn hidden" id="micAccess"></p>
       <div class="radios">
         <label class="duo-only"><input type="radio" name="inputMode" value="two" checked> Two separate mics (e.g. two USB headsets)</label>
         <label class="duo-only"><input type="radio" name="inputMode" value="stereo"> One stereo interface (input 1 = A, input 2 = B)</label>
@@ -468,7 +469,9 @@ async function refreshDevices() {
       o.value = d.deviceId; o.textContent = names.get(d);
       sel.appendChild(o);
     }
-    if (!list.length) sel.innerHTML = '<option value="">System default</option>';
+    if (!list.length) sel.innerHTML = kind === 'audioinput'
+      ? '<option value="">Mac default (devices not listed yet)</option>'
+      : '<option value="">Mac default output</option>';
     if ([...sel.options].some(o => o.value === S[id])) sel.value = S[id];
     else { if (S[id] && list.length) missing.add(id); S[id] = sel.value; unset.add(id); }
   }
@@ -527,6 +530,7 @@ async function ensureDeviceAccess() {
   const s = await navigator.mediaDevices.getUserMedia({ audio: true });
   s.getTracks().forEach(t => t.stop());
   await refreshDevices();
+  $('#micAccess').classList.add('hidden');
 }
 
 async function startMicTest() {
@@ -596,10 +600,34 @@ $('#grant').addEventListener('click', async () => {
   try {
     await ensureDeviceAccess();
     setStatus('Microphone access granted. Choose devices, then press Start.');
-  } catch (e) { setStatus('Microphone access was blocked: ' + e.message, 'err'); }
+  } catch (e) { showAccessProblem(e); }
 });
 navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
-refreshDevices();
+
+function showAccessProblem(e) {
+  const el = $('#micAccess');
+  let msg;
+  if (e && e.name === 'NotAllowedError')
+    msg = 'Chrome is blocking the microphones. Click the icon to the left of the address bar, set Microphone to "Allow", then reload. If it is already allowed, open System Settings → Privacy & Security → Microphone and turn on Google Chrome.';
+  else if (e && e.name === 'NotFoundError') msg = 'No microphones were found. Check that the headsets are plugged in.';
+  else msg = 'Could not list the microphones: ' + (e ? e.message || e.name : 'unknown error') + '. Press "Allow microphone access" to try again.';
+  el.textContent = msg; el.classList.remove('hidden');
+  setStatus('Microphones are not available yet. See Setup.', 'err');
+}
+
+// Chrome only lists devices (and their IDs) after the page has used a mic, so open one briefly on load.
+// If permission is already saved this is silent; otherwise Chrome shows its permission prompt.
+async function initDevices() {
+  await refreshDevices();
+  if (DEVS.some(d => d.kind === 'audioinput')) return;
+  try {
+    await ensureDeviceAccess();
+    $('#micAccess').classList.add('hidden');
+    if (!DEVS.some(d => d.kind === 'audioinput')) showAccessProblem({ name: 'NotFoundError' });
+    else setStatus('Choose your devices, then press Start.');
+  } catch (e) { showAccessProblem(e); }
+}
+initDevices();
 
 if (!('setSinkId' in AudioContext.prototype)) {
   setStatus('This browser cannot send audio to two different headphone outputs. Use Google Chrome (or Edge).', 'err');
