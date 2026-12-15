@@ -35,8 +35,15 @@ struct SetupView: View {
             Section {
                 Toggle("Rumble filter (cuts below 100 Hz)", isOn: $model.settings.rumble)
                 slider("Noise gate", $model.settings.gateDb, -70...(-15), step: 1) { $0 <= -70 ? "off" : "\(Int($0)) dB" }
-            } header: { Text("Background noise") } footer: {
-                Text("The noise gate mutes a mic while nobody is talking into it. Raise it until the black mark on the mic level sits just above the room noise but below speech.")
+                Picker("Feedback guard", selection: $model.settings.feedbackGuardHz) {
+                    Text("Off").tag(0.0)
+                    Text("Gentle (4 Hz)").tag(4.0)
+                    Text("Normal (8 Hz)").tag(8.0)
+                    Text("Strong (12 Hz)").tag(12.0)
+                }
+                Toggle("Howl brake (turns screeching headphones down)", isOn: $model.settings.howlBrake)
+            } header: { Text("Background noise and feedback") } footer: {
+                Text("The noise gate mutes a mic while nobody is talking into it. Raise it until the black mark on the mic level sits just above the room noise but below speech. The feedback guard stops the headsets from screeching when their mics pick up their own ear cups: it nudges every voice up a few hertz, which you can't hear in speech but which stops sound looping round. If a headset still screeches, turn down Own voice level or the headphone volume.")
             }
 
             Section {

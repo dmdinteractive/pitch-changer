@@ -139,19 +139,92 @@ static inline float soft(float x) {
 }
 
 // ---------------------------------------------------------------------------
+// Feedback guard: moves every frequency up by a few hertz (a frequency shifter, as used against
+// howl in PA systems). Headset mics hear their own ear cups; without this, sound going round
+// mic -> headphones -> mic at natural pitch can build into a screech. With it, each trip round the
+// loop lands a few hertz higher, so nothing can build up at one pitch. Speech sounds unchanged.
+// Hilbert pair from two allpass chains (Olli Niemitalo's coefficients), then single-sideband mix.
+typedef struct { double x1[4], x2[4], y1[4], y2[4]; } apchain;
+
+static const double AP_A[4] = { 0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737 };
+static const double AP_B[4] = { 0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278 };
+
+static inline double apchain_run(apchain *c, const double *coef, double x) {
+    for (int i = 0; i < 4; i++) {
+        double a2 = coef[i] * coef[i];
+        double y = a2 * (x + c->y2[i]) - c->x2[i];
+        c->x2[i] = c->x1[i]; c->x1[i] = x;
+        c->y2[i] = c->y1[i]; c->y1[i] = y;
+        x = y;
+    }
+    return x;
+}
+
+typedef struct { apchain a, b; double adelay, phase; } fshift;
+
+static void fshift_process(fshift *f, float *buf, int n, double hz, double sr) {
+    const double dp = 2 * M_PI * hz / sr;
+    for (int k = 0; k < n; k++) {
+        // Chain A, one sample late, is 90 degrees behind chain B across the whole voice range.
+        double i = f->adelay; f->adelay = apchain_run(&f->a, AP_A, buf[k]);
+        double q = apchain_run(&f->b, AP_B, buf[k]);
+        buf[k] = (float)(i * cos(f->phase) + q * sin(f->phase));   // upward shift
+        f->phase += dp; if (f->phase > 2 * M_PI) f->phase -= 2 * M_PI;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Howl brake: if someone's headphones screech anyway, turn them down until it stops.
+// A howl is loud and smooth like a pure tone (peak only ~1.4x its average); voices, even a long
+// sung note, are buzzy (peaks 2-4x). After 300 ms of loud smooth sound the headphones drop 6 dB
+// (again if it keeps going, down to -24 dB). They come back up slowly, stopping 3 dB below where
+// the howl started; that cap eases off over a few minutes.
+typedef struct {
+    double sum2, peak; int n, howl_windows;
+    float target, smooth, ceiling; int hold;
+} brake;
+
+static void brake_init(brake *b) { memset(b, 0, sizeof *b); b->target = b->smooth = b->ceiling = 1; }
+
+/// Looks at one sample of what a person hears (before the brake). Call once per sample.
+static inline void brake_watch(brake *b, float v, double sr) {
+    b->sum2 += (double)v * v;
+    double a = fabs(v); if (a > b->peak) b->peak = a;
+    if (++b->n < (int)(0.02 * sr)) return;            // 20 ms windows
+    double rms = sqrt(b->sum2 / b->n);
+    int smooth_tone = rms > 0.1 && b->peak < 1.75 * rms;
+    b->howl_windows = smooth_tone ? b->howl_windows + 1 : 0;
+    if (b->howl_windows >= 15) {                      // 300 ms of howl
+        b->ceiling = b->target * 0.7079f;             // never come back within 3 dB of this level
+        b->target = fmaxf(0.0631f, b->target * 0.5f); // -6 dB, at most -24 dB in all
+        b->hold = (int)(2.0 * sr / b->n);             // stay down 2 s before recovering
+        b->howl_windows = 0;
+    } else if (b->hold > 0) {
+        b->hold--;
+    } else {
+        b->target = fminf(b->ceiling, b->target * 1.00231f);  // +1 dB per second
+    }
+    b->ceiling = fminf(1, b->ceiling * 1.0000384f);   // cap eases off by 1 dB per minute
+    if (b->target > b->ceiling) b->target = b->ceiling;
+    b->sum2 = 0; b->peak = 0; b->n = 0;
+}
+
+// ---------------------------------------------------------------------------
 struct vs_engine {
     double sr;
     _Atomic int mic[2], outL[2], outR[2];
-    _Atomic int solo, both, rumble;
-    _Atomic float semis[2], self_level, other_level, trim[2], boost[2], gate_db, grain_ms;
+    _Atomic int solo, both, rumble, brake_on;
+    _Atomic float semis[2], self_level, other_level, trim[2], boost[2], gate_db, grain_ms, guard_hz;
     _Atomic int beep_req[2];
-    _Atomic float meter_db[2], out_peak[2];
+    _Atomic float meter_db[2], out_peak[2], brake_db[2];
     _Atomic int gate_open[2];
 
     // audio-thread state
     shifter sh[2];
     gate gt[2];
     biquad hp[2];
+    fshift fs[2];
+    brake br[2];
     float clean[2][BLOCK], shifted[2][BLOCK], mix[2][BLOCK];
     float trimS[2], boostS[2], selfS, otherS;
     double meter_ms[2], peak[2];
@@ -170,12 +243,13 @@ vs_engine *vs_create(double sr) {
         sti(&e->mic[v], -1); sti(&e->outL[v], -1); sti(&e->outR[v], -1);
         stf(&e->trim[v], 1); e->trimS[v] = 1;
         stf(&e->boost[v], 1); e->boostS[v] = 1;
+        brake_init(&e->br[v]);
         stf(&e->meter_db[v], -120);
     }
-    sti(&e->both, 1); sti(&e->rumble, 1);
+    sti(&e->both, 1); sti(&e->rumble, 1); sti(&e->brake_on, 1);
     stf(&e->self_level, 0.8f); stf(&e->other_level, 1);
     e->selfS = 0.8f; e->otherS = 1;
-    stf(&e->gate_db, -100); stf(&e->grain_ms, 40);
+    stf(&e->gate_db, -100); stf(&e->grain_ms, 40); stf(&e->guard_hz, 0);
     return e;
 }
 
@@ -197,14 +271,17 @@ void vs_set_levels(vs_engine *e, float self, float other, float ta, float tb) {
 }
 void vs_set_noise(vs_engine *e, int rumble, float gate_db) { sti(&e->rumble, rumble); stf(&e->gate_db, gate_db); }
 void vs_set_grain(vs_engine *e, float ms) { stf(&e->grain_ms, ms); }
+void vs_set_howl_brake(vs_engine *e, int on) { sti(&e->brake_on, on); }
+float vs_howl_brake_db(vs_engine *e, int who) { return ldf(&e->brake_db[who & 1]); }
+void vs_set_feedback_guard(vs_engine *e, float hz) { stf(&e->guard_hz, hz < 0 ? 0 : hz > 30 ? 30 : hz); }
 void vs_beep(vs_engine *e, int who) { sti(&e->beep_req[who & 1], 1); }
 float vs_meter_db(vs_engine *e, int who) { return ldf(&e->meter_db[who & 1]); }
 int vs_gate_open(vs_engine *e, int who) { return ldi(&e->gate_open[who & 1]); }
 float vs_output_peak(vs_engine *e, int who) { return ldf(&e->out_peak[who & 1]); }
 
 static void process_block(vs_engine *e, const float *const *in, int num_in, float *const *out, int num_out, int off, int n) {
-    const int solo = ldi(&e->solo), both = ldi(&e->both), rumble = ldi(&e->rumble);
-    const float gdb = ldf(&e->gate_db), grain = ldf(&e->grain_ms);
+    const int solo = ldi(&e->solo), both = ldi(&e->both), rumble = ldi(&e->rumble), brake_on = ldi(&e->brake_on);
+    const float gdb = ldf(&e->gate_db), grain = ldf(&e->grain_ms), guard = ldf(&e->guard_hz);
     const float gsm = 1 - expf(-(float)n / (0.02f * (float)e->sr));   // per-block gain smoothing (~20 ms)
     const double decay = exp(-n / (0.3 * e->sr));
 
@@ -223,6 +300,7 @@ static void process_block(vs_engine *e, const float *const *in, int num_in, floa
         }
         e->trimS[v] = t1;
         gate_process(&e->gt[v], c, n, gdb);
+        if (guard > 0) fshift_process(&e->fs[v], c, n, guard, e->sr);
         double ms = sum / n;
         e->meter_ms[v] = ms > e->meter_ms[v] * decay ? ms : e->meter_ms[v] * decay;
         stf(&e->meter_db[v], (float)(10 * log10(e->meter_ms[v] + 1e-12)));
@@ -248,6 +326,19 @@ static void process_block(vs_engine *e, const float *const *in, int num_in, floa
                 float fr = (float)k / n;
                 m[k] = self[k] * (s0 + (s1 - s0) * fr) + other[k] * (o0 + (o1 - o0) * fr);
             }
+        }
+        // Howl brake (on the voices only, so the test beep never trips it).
+        {
+            brake *b = &e->br[x];
+            if (!brake_on) { b->target = b->ceiling = 1; b->howl_windows = 0; b->hold = 0; }
+            float g0 = b->smooth;
+            for (int k = 0; k < n; k++) {
+                float g = g0 + (b->target - g0) * (float)k / n;   // ramps to the new target over the block
+                m[k] *= g;
+                if (brake_on) brake_watch(b, m[k], e->sr);
+            }
+            b->smooth = b->target;
+            stf(&e->brake_db[x], 20 * log10f(b->smooth));
         }
         // Test beep: 0.4 s, 660 Hz for A, 440 Hz for B.
         if (atomic_exchange_explicit(&e->beep_req[x], 0, memory_order_relaxed)) e->beep_left[x] = (int)(0.4 * e->sr);

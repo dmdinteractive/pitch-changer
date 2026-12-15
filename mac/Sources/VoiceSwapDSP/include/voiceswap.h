@@ -27,6 +27,12 @@ void vs_set_semitones(vs_engine *e, int who, float semitones);   // who: 0 = A, 
 void vs_set_levels(vs_engine *e, float self_level, float other_level, float trim_a, float trim_b);
 // Extra gain on what one person hears (1 = none, 4 = +12 dB), applied before the limiter.
 void vs_set_boost(vs_engine *e, int who, float gain);
+// Feedback guard: shifts both mics up by this many hertz to stop howling (0 = off; 5-10 is typical).
+void vs_set_feedback_guard(vs_engine *e, float hz);
+// Howl brake: turns a person's headphones down while they screech (on by default).
+void vs_set_howl_brake(vs_engine *e, int on);
+// How far the howl brake has turned a person's headphones down, in dB (0 = not at all).
+float vs_howl_brake_db(vs_engine *e, int who);
 void vs_set_noise(vs_engine *e, int rumble_filter, float gate_db);   // gate_db <= -100: gate off
 void vs_set_grain(vs_engine *e, float grain_ms);
 void vs_beep(vs_engine *e, int who);

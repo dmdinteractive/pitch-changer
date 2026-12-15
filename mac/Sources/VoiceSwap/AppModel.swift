@@ -21,6 +21,7 @@ final class AppModel: ObservableObject {
     @Published var midiLearn: Int?
     /// Operator mode shows setup controls; guest mode shows only the waves. ⌘, toggles, Esc returns to guests.
     @Published var operatorMode = false
+    private var lastBrakeDb = [0.0, 0.0]
 
     private var engine: OpaquePointer?
     private var io: OpaquePointer?
@@ -276,6 +277,8 @@ final class AppModel: ObservableObject {
         vs_set_levels(engine, Float(s.selfLevel), Float(s.otherLevel), Float(s.trimA), Float(s.trimB))
         vs_set_noise(engine, s.rumble ? 1 : 0, Float(s.gateDb <= -70 ? -100 : s.gateDb))
         vs_set_grain(engine, Float(s.grainMs))
+        vs_set_feedback_guard(engine, Float(s.feedbackGuardHz))
+        vs_set_howl_brake(engine, s.howlBrake ? 1 : 0)
         vs_set_boost(engine, 0, Float(pow(10, s.boostA / 20)))
         vs_set_boost(engine, 1, Float(pow(10, s.boostB / 20)))
         applyKnobs()
@@ -327,6 +330,13 @@ final class AppModel: ObservableObject {
         guard let engine else { return }
         micDb = [Double(vs_meter_db(engine, 0)), Double(vs_meter_db(engine, 1))]
         gateOpen = [vs_gate_open(engine, 0) != 0, vs_gate_open(engine, 1) != 0]
+        // Tell the operator (not the guests) when the howl brake has had to step in.
+        let braked = (0..<2).map { Double(vs_howl_brake_db(engine, Int32($0))) }
+        for w in 0..<2 where braked[w] < -2.5 && lastBrakeDb[w] >= -2.5 {
+            let who = settings.experience == .solo ? "your" : "Person \(w == 0 ? "A" : "B")'s"
+            setStatus("Feedback in \(who) headphones: turned them down \(Int(-braked[w].rounded())) dB. Lower Own voice level or Headphone volume.")
+        }
+        lastBrakeDb = braked
         if settings.idleReset > 0, Date().timeIntervalSince(lastTouch) > settings.idleReset {
             for w in 0..<2 where knob[w] != 0 { setKnob(w, abs(knob[w]) < 0.005 ? 0 : knob[w] * 0.97, touched: false) }
         }

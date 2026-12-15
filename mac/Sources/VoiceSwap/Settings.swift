@@ -32,6 +32,8 @@ struct Settings: Codable, Equatable {
 
     var rumble = true
     var gateDb = -70.0            // -70 = off
+    var feedbackGuardHz = 8.0     // shifts mics up a few Hz so headsets can't howl; 0 = off
+    var howlBrake = true          // turns screeching headphones down
 
     var bufferFrames = 64
     var idleReset = 0.0           // seconds, 0 = off
