@@ -68,13 +68,10 @@ struct GuestStation: View {
     private var solo: Bool { model.settings.experience == .solo }
 
     var body: some View {
-        // The voice this slider changes: the other person's (solo: your own).
-        let voice = solo ? 0 : 1 - who
         VStack(spacing: 22) {
             BoxedTitle(text: solo ? "You" : (who == 0 ? "Person A" : "Person B"))
             ChirpSlider(value: Binding(get: { model.knob[who] }, set: { model.setKnob(who, $0) }),
-                        range: model.settings.range,
-                        level: level(model.micDb[voice]))
+                        range: model.settings.range)
                 .frame(maxWidth: 620).frame(height: 190)
             Text(solo ? "Fig. 1. The pitch of your voice."
                       : "Fig. \(who + 1). The pitch of Person \(who == 0 ? "B" : "A")'s voice.")
@@ -83,29 +80,24 @@ struct GuestStation: View {
         }
         .padding(.horizontal, 28)
     }
-
-    private func level(_ db: Double) -> Double { max(0, min(1, (db + 55) / 40)) }
 }
 
 // MARK: - The sine-wave slider
 
 /// A pitch slider drawn as a sine wave whose frequency rises from left to right in proportion to
-/// the pitch itself, so the picture of the wave and the sound of the voice match.
+/// the pitch itself, so the picture of the wave and the sound of the voice match. The wave is still;
+/// only the marker moves.
 /// Drag anywhere on it; a MIDI knob or the keyboard moves it too.
 struct ChirpSlider: View {
     @Binding var value: Double   // -1 = lowest, 0 = natural, +1 = highest
     var range: Double            // semitones at each end
-    var level: Double = 0        // 0...1, loudness of the voice being changed
 
     private let inset: CGFloat = 18
-    @State private var smoothedLevel = 0.0
 
     var body: some View {
         VStack(spacing: 8) {
             GeometryReader { g in
-                TimelineView(.animation) { timeline in
-                    Canvas { ctx, size in draw(ctx, size, t: timeline.date.timeIntervalSinceReferenceDate) }
-                }
+                Canvas { ctx, size in draw(ctx, size) }
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { d in
                     let u = (d.location.x - inset) / max(1, g.size.width - 2 * inset)
@@ -122,23 +114,19 @@ struct ChirpSlider: View {
             .foregroundStyle(Theme.grey)
             .padding(.horizontal, inset - 6)
         }
-        .onChange(of: level) { _, new in
-            smoothedLevel += (new - smoothedLevel) * (new > smoothedLevel ? 0.5 : 0.08)
-        }
     }
 
     /// The real pitch ratio from left end to right end, kept within what reads well on screen.
     private var ratio: Double { min(8, max(2.5, pow(2, 2 * range / 12))) }
 
-    private func draw(_ ctx: GraphicsContext, _ size: CGSize, t: Double) {
+    private func draw(_ ctx: GraphicsContext, _ size: CGSize) {
         let w = size.width - 2 * inset, mid = size.height / 2
         guard w > 10 else { return }
         let r = ratio, lnr = log(r)
         let cycles = 9.0                              // total waves across the slider
         let f0 = cycles * lnr / (r - 1)               // waves per width at the left end
-        let drift = t * 2 * .pi * 0.3                 // slow movement so the wave feels alive
-        let amp = (mid - 12) * (0.55 + 0.45 * smoothedLevel)
-        func y(_ u: Double) -> CGFloat { mid - amp * CGFloat(sin(2 * .pi * f0 * (pow(r, u) - 1) / lnr - drift)) }
+        let amp = (mid - 12) * 0.55
+        func y(_ u: Double) -> CGFloat { mid - amp * CGFloat(sin(2 * .pi * f0 * (pow(r, u) - 1) / lnr)) }
         func x(_ u: Double) -> CGFloat { inset + CGFloat(u) * w }
         func wave(_ a: Double, _ b: Double) -> Path {
             var p = Path()
