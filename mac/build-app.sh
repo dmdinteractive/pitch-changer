@@ -5,9 +5,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ARCH="$(uname -m)"
 TARGET="$ARCH-apple-macos14.0"
-OBJ="build/obj"
-APP="build/Voice Swap.app"
-rm -rf "$OBJ" "$APP"
+# Build and sign in a temporary folder: folders synced by iCloud Drive (like Desktop and
+# Documents) attach file attributes that make code signing fail.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+OBJ="$WORK/obj"
+APP="$WORK/Voice Swap.app"
+DEST="build/Voice Swap.app"
 mkdir -p "$OBJ" "$APP/Contents/MacOS"
 
 echo "Compiling audio engine…"
@@ -43,5 +47,8 @@ PLIST
 
 # Ad-hoc signature so macOS can remember the microphone permission.
 codesign --force --sign - "$APP"
-rm -rf "$OBJ"
-echo "Built $(pwd)/$APP"
+mkdir -p build
+rm -rf "$DEST"
+ditto --noextattr --norsrc "$APP" "$DEST"
+codesign --verify --strict "$DEST" 2>/dev/null || echo "Note: the copy in $(pwd)/build was changed by iCloud; install from there with: ditto \"$DEST\" \"/Applications/Voice Swap.app\""
+echo "Built $(pwd)/$DEST"
