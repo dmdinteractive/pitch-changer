@@ -22,6 +22,18 @@ Then click **Allow microphone access**, pick your devices under **Setup**, and p
 | Audio interface with 2 inputs, 4+ outputs | Input 1 = A, input 2 = B | Outputs 1/2 = A, 3/4 = B |
 | Solo testing with one pair of headphones | Same mic for both | One output: A = left ear, B = right ear |
 
+## Using two identical headsets (e.g. two Logitech H390s)
+
+macOS gives identical headsets the same name, so the app numbers them: **#1** and **#2**. A headset's mic and headphones share a number, and picking a person's mic also picks the headphones from the same headset. On first run, person A gets #1 and person B gets #2.
+
+To check which physical headset is which, open **Setup**:
+
+- **Test mics:** shows a live level bar next to each mic. Talk into one headset and only its bar should move.
+- **Beep:** plays a short tone in that person's headphones (higher for A, lower for B).
+- **Swap A ⇄ B:** swaps the two people's devices if they're reversed.
+
+A yellow warning appears if both people share a mic or headphones, or if someone's mic and headphones are on different headsets. If a mic bar never moves, check the mute switch on that headset's cable. Plugging a headset into a different USB port can change which one is picked, so re-check after moving cables.
+
 ## Controls
 
 - **Knobs:** drag up/down, scroll, or use the arrow keys. Double-click to center.

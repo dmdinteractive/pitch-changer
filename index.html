@@ -31,8 +31,8 @@
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; padding: 4px 16px 16px; }
   fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px 12px; margin: 0; }
   legend { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; padding: 0 6px; }
-  label.row { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; }
-  label.row output { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .row { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; }
+  .row output { color: var(--dim); font-variant-numeric: tabular-nums; }
   .slider { display: flex; align-items: center; gap: 8px; }
   .slider input { flex: 1; }
   .slider output { width: 56px; text-align: right; }
@@ -58,6 +58,12 @@
   .meter > div { height: 100%; width: 0%; transition: width 40ms linear; }
   .meter > .thr { position: absolute; top: -1px; bottom: -1px; width: 2px; background: #fff; opacity: .8; transition: none; }
   .meter.closed > div:first-child { opacity: .35; }
+  .pick { display: flex; gap: 6px; align-items: center; min-width: 0; }
+  .pick select { flex: 1; min-width: 0; }
+  .mini { width: 54px; height: 8px; background: #10131a; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; flex-shrink: 0; }
+  .mini > div { height: 100%; width: 0%; background: var(--ok); }
+  .tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .warn { color: #fbbf24; font-size: 12px; margin: 6px 0 0; }
   label.check { display: flex; gap: 8px; align-items: center; margin: 6px 0; font-size: 14px; }
   .station.A .meter > div { background: var(--a); } .station.B .meter > div { background: var(--b); }
   .meterlabel { font-size: 12px; color: var(--dim); align-self: center; }
@@ -105,11 +111,11 @@
         <label class="duo-only"><input type="radio" name="inputMode" value="stereo"> One stereo interface (input 1 = A, input 2 = B)</label>
       </div>
       <div data-show="inputMode=two">
-        <label class="row"><span data-solo="Your mic">Mic for A</span> <select id="micA"></select></label>
-        <label class="row duo-only">Mic for B <select id="micB"></select></label>
+        <div class="row"><span data-solo="Your mic">Mic for A</span><span class="pick"><select id="micA"></select><span class="mini" data-mini="micA"><div></div></span></span></div>
+        <div class="row duo-only"><span>Mic for B</span><span class="pick"><select id="micB"></select><span class="mini" data-mini="micB"><div></div></span></span></div>
       </div>
       <div data-show="inputMode=stereo">
-        <label class="row">Interface <select id="micStereo"></select></label>
+        <div class="row"><span>Interface</span><span class="pick"><select id="micStereo"></select><span class="mini" data-mini="micStereo"><div></div></span></span></div>
       </div>
       <label class="row"><span data-solo="Mic trim">A mic trim</span> <span class="slider"><input type="range" id="trimA" min="0" max="4" step="0.05"><output></output></span></label>
       <label class="row duo-only">B mic trim <span class="slider"><input type="range" id="trimB" min="0" max="4" step="0.05"><output></output></span></label>
@@ -124,13 +130,19 @@
         <label class="duo-only"><input type="radio" name="outputMode" value="split"> One stereo output (A = left ear, B = right ear)</label>
       </div>
       <div data-show="outputMode=two">
-        <label class="row"><span data-solo="Headphones">Headphones A</span> <select id="outA"></select></label>
-        <label class="row duo-only">Headphones B <select id="outB"></select></label>
+        <div class="row"><span data-solo="Headphones">Headphones A</span><span class="pick"><select id="outA"></select><button type="button" class="small" data-beep="A">Beep</button></span></div>
+        <div class="row duo-only"><span>Headphones B</span><span class="pick"><select id="outB"></select><button type="button" class="small" data-beep="B">Beep</button></span></div>
       </div>
       <div data-show="outputMode=quad,split">
-        <label class="row">Output device <select id="outOne"></select></label>
+        <div class="row"><span>Output device</span><span class="pick"><select id="outOne"></select><button type="button" class="small" data-beep="A">Beep A</button><button type="button" class="small" data-beep="B">Beep B</button></span></div>
       </div>
       <p class="hint duo-only">The "split" mode is mainly for testing solo with one pair of headphones.</p>
+      <div class="tools">
+        <button type="button" class="small" id="testMics">Test mics</button>
+        <button type="button" class="small duo-only" id="swapAB">Swap A ⇄ B</button>
+      </div>
+      <p class="hint">Identical headsets are numbered (#1, #2), and a headset's mic and headphones get the same number. Picking a mic also picks the headphones from the same headset. To check: press <b>Test mics</b> and talk into one headset to see which bar moves, and press <b>Beep</b> to hear which headphones play.</p>
+      <p class="warn hidden" id="deviceWarn"></p>
     </fieldset>
 
     <fieldset>
@@ -367,7 +379,7 @@ $('#shiftMode').addEventListener('change', e => { S.shiftMode = e.target.value; 
 for (const name of ['inputMode', 'outputMode']) {
   document.querySelectorAll(`input[name=${name}]`).forEach(r => {
     r.checked = r.value === S[name];
-    r.addEventListener('change', () => { S[name] = r.value; save(); updateVisibility(); });
+    r.addEventListener('change', () => { S[name] = r.value; save(); updateVisibility(); checkDevices(); if (micTest) startMicTest(); });
   });
 }
 function updateVisibility() {
@@ -388,7 +400,7 @@ function updateVisibility() {
 document.querySelectorAll('input[name=experience]').forEach(r => {
   r.checked = r.value === S.experience;
   r.addEventListener('change', () => {
-    S.experience = r.value; save(); updateVisibility();
+    S.experience = r.value; save(); updateVisibility(); checkDevices(); if (micTest) startMicTest();
     if (engine) { stop(); resetStartButton(); setStatus('Mode changed. Press Start.'); }
   });
 });
@@ -396,29 +408,166 @@ updateVisibility();
 updateGateMarkers();
 
 const SELECTS = { micA: 'audioinput', micB: 'audioinput', micStereo: 'audioinput', outA: 'audiooutput', outB: 'audiooutput', outOne: 'audiooutput' };
+const PAIR = { micA: 'outA', micB: 'outB' };   // picking a mic also picks that headset's headphones
+let DEVS = [];
 for (const id of Object.keys(SELECTS)) {
-  document.getElementById(id).addEventListener('change', e => { S[id] = e.target.value; save(); });
+  document.getElementById(id).addEventListener('change', e => {
+    S[id] = e.target.value;
+    const out = PAIR[id] && matchingOutput(S[id]);
+    if (out) { S[PAIR[id]] = out; document.getElementById(PAIR[id]).value = out; }
+    save(); checkDevices(); if (micTest) startMicTest();
+  });
+}
+function matchingOutput(micId) {
+  const mic = DEVS.find(d => d.deviceId === micId && d.kind === 'audioinput');
+  if (!mic || !mic.groupId) return null;
+  const outs = DEVS.filter(d => d.kind === 'audiooutput' && d.groupId === mic.groupId && d.deviceId !== 'default');
+  return outs.length === 1 ? outs[0].deviceId : null;
+}
+
+// Friendly names. Identical devices (e.g. two of the same headset) get "#1", "#2".
+// Numbering follows the physical device (groupId), so a headset's mic and headphones share a number.
+function deviceNames(devs) {
+  const base = d => (d.label || d.kind).replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, '');
+  const groupsByName = {};
+  for (const d of devs) {
+    const n = base(d); groupsByName[n] = groupsByName[n] || [];
+    const g = d.groupId || d.deviceId;
+    if (!groupsByName[n].includes(g)) groupsByName[n].push(g);
+  }
+  const names = new Map();
+  for (const d of devs) {
+    const n = base(d), gs = groupsByName[n];
+    names.set(d, gs.length > 1 ? `${n} #${gs.indexOf(d.groupId || d.deviceId) + 1}` : n);
+  }
+  // Fallback if the browser gave no usable groupId: still make names unique per kind.
+  for (const kind of ['audioinput', 'audiooutput']) {
+    const list = devs.filter(d => d.kind === kind), seen = {};
+    for (const d of list) {
+      const n = names.get(d); seen[n] = (seen[n] || 0) + 1;
+      if (list.filter(x => names.get(x) === n).length > 1) names.set(d, `${n} (${seen[n]})`);
+    }
+  }
+  return names;
 }
 
 async function refreshDevices() {
-  const devs = await navigator.mediaDevices.enumerateDevices();
-  const needsGrant = devs.some(d => d.kind === 'audioinput' && !d.label);
+  const all = await navigator.mediaDevices.enumerateDevices();
+  const needsGrant = all.some(d => d.kind === 'audioinput' && !d.label);
   $('#grant').classList.toggle('hidden', !needsGrant);
+  // Skip Chrome's "Default" / "Communications" aliases: they duplicate a real device and hide which one it is.
+  DEVS = all.filter(d => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  const names = deviceNames(DEVS);
+  const unset = new Set();
   for (const [id, kind] of Object.entries(SELECTS)) {
     const sel = document.getElementById(id);
-    const list = devs.filter(d => d.kind === kind && d.deviceId !== 'communications');
+    const list = DEVS.filter(d => d.kind === kind);
     sel.innerHTML = '';
     for (const d of list) {
       const o = document.createElement('option');
-      o.value = d.deviceId === 'default' ? '' : d.deviceId;
-      o.textContent = d.label || (d.deviceId === 'default' ? 'System default' : `${kind} ${sel.length + 1}`);
+      o.value = d.deviceId; o.textContent = names.get(d);
       sel.appendChild(o);
     }
-    if (kind === 'audiooutput' && !list.length) sel.innerHTML = '<option value="">System default</option>';
+    if (!list.length) sel.innerHTML = '<option value="">System default</option>';
     if ([...sel.options].some(o => o.value === S[id])) sel.value = S[id];
-    else S[id] = sel.value;
+    else { if (S[id] && list.length) missing.add(id); S[id] = sel.value; unset.add(id); }
   }
+  // First run (or B's device went missing): if B landed on A's headset and a second one exists, give B the other.
+  if (unset.has('micB') && S.micB === S.micA) {
+    const sel = $('#micB'), other = [...sel.options].find(o => o.value !== S.micA && o.textContent.replace(/ #\d+$/, '') === sel.selectedOptions[0]?.textContent.replace(/ #\d+$/, ''));
+    if (other) { S.micB = sel.value = other.value; const out = matchingOutput(S.micB); if (out) S.outB = $('#outB').value = out; }
+  }
+  if (unset.has('micA') || unset.has('micB')) {
+    for (const [mic, out] of Object.entries(PAIR)) { const m = matchingOutput(S[mic]); if (m && unset.has(out)) S[out] = document.getElementById(out).value = m; }
+  }
+  save();
+  checkDevices();
 }
+const missing = new Set();
+
+// Warn about setups that won't give each person their own mic and headphones.
+function checkDevices() {
+  const w = [];
+  const name = id => { const sel = document.getElementById(id); return sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : '?'; };
+  if (missing.size) w.push('A device saved from last time wasn\'t found (unplugged, or moved to another USB port?), so a different one was picked. Please check the choices above.');
+  if (S.experience === 'duo') {
+    if (S.inputMode === 'two' && S.micA && S.micA === S.micB) w.push(`Both people are set to the same mic (${name('micA')}).`);
+    if (S.outputMode === 'two' && S.outA && S.outA === S.outB) w.push(`Both people are set to the same headphones (${name('outA')}).`);
+    if (S.inputMode === 'two' && S.outputMode === 'two') {
+      for (const [mic, out, who] of [['micA', 'outA', 'A'], ['micB', 'outB', 'B']]) {
+        const m = matchingOutput(S[mic]);
+        if (m && S[out] !== m && DEVS.some(d => d.deviceId === S[out] && d.groupId)) w.push(`Person ${who}'s mic and headphones are on different headsets.`);
+      }
+    }
+  }
+  const el = $('#deviceWarn');
+  el.textContent = w.join(' '); el.classList.toggle('hidden', !w.length);
+}
+
+// --- Mic test: live level bars next to each mic choice -----------------------
+let micTest = null;
+async function startMicTest() {
+  stopMicTest(false);
+  const t = micTest = { ctx: new AudioContext(), streams: [], bars: [] };
+  try {
+    const ids = S.inputMode === 'stereo' && S.experience === 'duo' ? ['micStereo'] : (S.experience === 'solo' ? ['micA'] : ['micA', 'micB']);
+    const opened = {};
+    for (const id of ids) {
+      const dev = S[id];
+      const stream = opened[dev] || (opened[dev] = await navigator.mediaDevices.getUserMedia(micConstraints(dev)));
+      if (micTest !== t) { stream.getTracks().forEach(x => x.stop()); return; }
+      t.streams.push(stream);
+      const an = t.ctx.createAnalyser(); an.fftSize = 1024;
+      t.ctx.createMediaStreamSource(stream).connect(an);
+      t.bars.push({ an, buf: new Float32Array(1024), el: document.querySelector(`[data-mini="${id}"] > div`), level: 0 });
+    }
+    await t.ctx.resume();
+    $('#testMics').textContent = 'Stop mic test'; $('#testMics').classList.add('learning');
+    if (ids.length === 2) setStatus('Mic test: talk into one headset. Only its bar should move.');
+  } catch (e) { stopMicTest(); setStatus('Mic test failed: ' + e.message, 'err'); }
+}
+function stopMicTest(resetButton = true) {
+  if (!micTest) return;
+  micTest.ctx.close(); micTest.streams.forEach(s => s.getTracks().forEach(x => x.stop()));
+  micTest.bars.forEach(b => b.el && (b.el.style.width = '0%'));
+  micTest = null;
+  if (resetButton) { $('#testMics').textContent = 'Test mics'; $('#testMics').classList.remove('learning'); }
+}
+$('#testMics').addEventListener('click', () => (micTest ? stopMicTest() : startMicTest()));
+
+// --- Beep: play a short tone in one person's headphones ----------------------
+async function beep(who) {
+  const sink = S.outputMode === 'two' || S.experience === 'solo' ? S['out' + who] : S.outOne;
+  const ctx = new AudioContext();
+  try {
+    if (sink) await ctx.setSinkId(sink);
+    const osc = ctx.createOscillator(), g = ctx.createGain();
+    osc.frequency.value = who === 'A' ? 660 : 440;
+    const t = ctx.currentTime;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.25, t + 0.02);
+    g.gain.setValueAtTime(0.25, t + 0.35); g.gain.linearRampToValueAtTime(0, t + 0.45);
+    osc.connect(g);
+    if (S.experience === 'duo' && S.outputMode !== 'two') {
+      const n = S.outputMode === 'quad' ? 4 : 2;
+      if (n > ctx.destination.maxChannelCount) throw new Error(`that output only has ${ctx.destination.maxChannelCount} channels`);
+      ctx.destination.channelCount = n; ctx.destination.channelInterpretation = 'discrete';
+      const m = ctx.createChannelMerger(n);
+      const chans = S.outputMode === 'quad' ? (who === 'A' ? [0, 1] : [2, 3]) : [who === 'A' ? 0 : 1];
+      chans.forEach(c => g.connect(m, 0, c));
+      m.connect(ctx.destination);
+    } else g.connect(ctx.destination);
+    osc.start(t); osc.stop(t + 0.5);
+    osc.onended = () => ctx.close();
+  } catch (e) { ctx.close(); setStatus('Beep failed: ' + e.message, 'err'); }
+}
+document.querySelectorAll('[data-beep]').forEach(b => b.addEventListener('click', () => beep(b.dataset.beep)));
+
+$('#swapAB').addEventListener('click', () => {
+  for (const [a, b] of [['micA', 'micB'], ['outA', 'outB']]) { [S[a], S[b]] = [S[b], S[a]]; document.getElementById(a).value = S[a]; document.getElementById(b).value = S[b]; }
+  save(); checkDevices(); if (micTest) startMicTest();
+  setStatus('Swapped. Press Stop, then Start, if it was running.');
+});
+
 $('#grant').addEventListener('click', async () => {
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -515,6 +664,7 @@ function buildMix(ctx, src, listener) {
 }
 
 async function start() {
+  stopMicTest();
   engine = { ctxs: [], streams: [], shifters: [], trims: [], levels: [], meters: {}, filters: [] };
   setStatus('Starting…');
 
@@ -534,7 +684,6 @@ async function start() {
 
   // 2. Routing to headphones
   if (S.outputMode === 'two') {
-    if (S.outA === S.outB) setStatus('Note: Headphones A and B are set to the same device.', 'err');
     for (const w of ['A', 'B']) {
       const ctx = await newContext(S['out' + w]);
       buildMix(ctx, buildSources(ctx, streams), w).connect(ctx.destination);
@@ -563,6 +712,8 @@ async function start() {
   let warn = '';
   if (streams.stereo && (streams.stereo.getAudioTracks()[0].getSettings().channelCount || 1) < 2)
     warn = ' Warning: the interface delivered only 1 input channel, so B will be silent.';
+  if (!streams.stereo && streams.A === streams.B) warn += ' Warning: both people are on the same mic.';
+  if (S.outputMode === 'two' && S.outA === S.outB) warn += ' Warning: both people are on the same headphones.';
   setStatus('Running. Put on the headphones and talk.' + warn, warn ? 'err' : 'ok');
   showLatency();
 }
@@ -765,6 +916,15 @@ function tick() {
       const target = Math.max(0, Math.min(1, (db + 60) / 60));
       m.level = Math.max(target, m.level * 0.9);
       document.querySelector(`.station.${w} .meter > div:first-child`).style.width = (m.level * 100).toFixed(1) + '%';
+    }
+  }
+  if (micTest) {
+    for (const b of micTest.bars) {
+      b.an.getFloatTimeDomainData(b.buf);
+      let sum = 0; for (let i = 0; i < b.buf.length; i++) sum += b.buf[i] * b.buf[i];
+      const lv = Math.max(0, Math.min(1, (20 * Math.log10(Math.sqrt(sum / b.buf.length) + 1e-9) + 60) / 60));
+      b.level = Math.max(lv, b.level * 0.9);
+      if (b.el) b.el.style.width = (b.level * 100).toFixed(0) + '%';
     }
   }
   if (S.idleReset > 0 && performance.now() - lastTouch > S.idleReset * 1000) {
