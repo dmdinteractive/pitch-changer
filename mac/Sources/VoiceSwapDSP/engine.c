@@ -1,0 +1,279 @@
+// Voice Swap signal processing. Everything here runs on the real-time audio thread:
+// no allocation, no locks. Parameters arrive through relaxed atomics.
+#include "voiceswap.h"
+#include <math.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SH_SIZE 65536
+#define SH_MASK (SH_SIZE - 1)
+#define BLOCK 512   // internal processing block (longer callbacks are split)
+
+static inline float ldf(_Atomic float *p) { return atomic_load_explicit(p, memory_order_relaxed); }
+static inline int ldi(_Atomic int *p) { return atomic_load_explicit(p, memory_order_relaxed); }
+static inline void stf(_Atomic float *p, float v) { atomic_store_explicit(p, v, memory_order_relaxed); }
+static inline void sti(_Atomic int *p, int v) { atomic_store_explicit(p, v, memory_order_relaxed); }
+
+// ---------------------------------------------------------------------------
+// Pitch shifter: delay line with two read heads moving at the pitch ratio.
+// Every half-grain a new head starts at the spot whose waveform best matches
+// the current head (SOLA-style search), then crossfades in. Accurate pitch,
+// no comb-filter "phasiness", typically 5-15 ms of added delay.
+// ---------------------------------------------------------------------------
+typedef struct {
+    float buf[SH_SIZE];
+    int w, t, L, M, S;
+    double ratio, wet, cur, prev, sr;
+} shifter;
+
+static void shifter_init(shifter *s, double sr) {
+    memset(s, 0, sizeof *s);
+    s->sr = sr; s->ratio = 1; s->cur = s->prev = 2;
+    s->M = (int)lround(0.010 * sr);   // match length
+    s->S = (int)lround(0.012 * sr);   // search span (one period of an ~80 Hz voice)
+    s->L = (int)lround(0.020 * sr);
+}
+
+static inline float shifter_read(const shifter *s, double d) {
+    if (d < 0) d = 0;
+    double pos = s->w - 1 - d;
+    int i = (int)floor(pos);
+    float f = (float)(pos - i);
+    float a = s->buf[i & SH_MASK], b = s->buf[(i + 1) & SH_MASK];
+    return a + (b - a) * f;
+}
+
+static double shifter_pick(const shifter *s) {
+    double r = s->ratio;
+    int base = (int)lround((r > 1 ? (r - 1) * 2 * s->L : 0) + 2);   // stays behind the write head for the grain's life
+    int ref = s->w - 1 - (int)lround(s->cur);
+    double best = -1e30; int bestJ = 0;
+    for (int j = 0; j < s->S; j++) {
+        int c0 = s->w - 1 - base - j;
+        float xy = 0, yy = 1e-9f;
+        for (int k = 0; k < s->M; k += 2) {
+            float y = s->buf[(c0 - k) & SH_MASK];
+            xy += s->buf[(ref - k) & SH_MASK] * y;
+            yy += y * y;
+        }
+        double sc = xy / sqrt(yy);
+        if (sc > best) { best = sc; bestJ = j; }
+    }
+    return base + bestJ + (s->cur - lround(s->cur));
+}
+
+static void shifter_process(shifter *s, const float *in, float *out, int n, float semitones, float grain_ms) {
+    double target = pow(2.0, semitones / 12.0);
+    double wetTarget = fabsf(semitones) < 0.02f ? 0 : 1;   // exact zero: clean bypass, no added delay
+    int L = (int)lround(grain_ms / 2000.0 * s->sr);
+    if (L < 32) L = 32; if (L > 8192) L = 8192;
+    s->L = L;
+    const double smooth = 1 - exp(-1 / (0.007 * s->sr));
+    for (int k = 0; k < n; k++) {
+        float x = in[k];
+        s->buf[s->w] = x; s->w = (s->w + 1) & SH_MASK;
+        s->ratio += (target - s->ratio) * smooth;
+        s->wet += (wetTarget - s->wet) * smooth;
+        if (s->t >= L) { s->t = 0; s->prev = s->cur; s->cur = shifter_pick(s); }
+        float sn = sinf(0.5f * (float)M_PI * s->t / L), g = sn * sn;
+        float y = shifter_read(s, s->cur) * g + shifter_read(s, s->prev) * (1 - g);
+        double step = 1 - s->ratio;
+        s->cur += step; s->prev += step; s->t++;
+        out[k] = x + (y - x) * (float)s->wet;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Noise gate: opens in 2 ms, holds 200 ms after speech, fades out over ~150 ms.
+// ---------------------------------------------------------------------------
+typedef struct { double env, g; int hold, holdN; double envA, att, rel; } gate;
+
+static void gate_init(gate *g, double sr) {
+    memset(g, 0, sizeof *g);
+    g->g = 1;
+    g->envA = 1 - exp(-1 / (0.02 * sr));
+    g->att = 1 - exp(-1 / (0.002 * sr));
+    g->rel = 1 - exp(-1 / (0.15 * sr));
+    g->holdN = (int)(0.2 * sr);
+}
+
+static void gate_process(gate *g, float *x, int n, float thr_db) {
+    int off = thr_db <= -99;
+    double open = pow(10, thr_db / 10), close = pow(10, (thr_db - 4) / 10);   // power, 4 dB hysteresis
+    for (int k = 0; k < n; k++) {
+        g->env += ((double)x[k] * x[k] - g->env) * g->envA;
+        double target;
+        if (off || g->env > open) { target = 1; g->hold = g->holdN; }
+        else if (g->hold > 0) { target = 1; g->hold--; }
+        else target = (g->env > close && g->g > 0.5) ? 1 : 0;
+        g->g += (target - g->g) * (target > g->g ? g->att : g->rel);
+        x[k] *= (float)g->g;
+    }
+}
+
+// 2nd-order high-pass (rumble filter), transposed direct form II.
+typedef struct { float b0, b1, b2, a1, a2, z1, z2; } biquad;
+
+static void hp_init(biquad *q, double sr, double fc) {
+    double w = 2 * M_PI * fc / sr, c = cos(w), al = sin(w) / (2 * 0.70710678);
+    double a0 = 1 + al;
+    q->b0 = (float)((1 + c) / 2 / a0); q->b1 = (float)(-(1 + c) / a0); q->b2 = q->b0;
+    q->a1 = (float)(-2 * c / a0); q->a2 = (float)((1 - al) / a0);
+    q->z1 = q->z2 = 0;
+}
+
+static inline float bq(biquad *q, float x) {
+    float y = q->b0 * x + q->z1;
+    q->z1 = q->b1 * x - q->a1 * y + q->z2;
+    q->z2 = q->b2 * x - q->a2 * y;
+    return y;
+}
+
+// Gentle limiter so a shout can't clip harshly in someone's ears.
+static inline float soft(float x) {
+    float a = fabsf(x);
+    if (a < 0.6f) return x;
+    float y = 0.6f + 0.4f * tanhf((a - 0.6f) / 0.4f);
+    return x < 0 ? -y : y;
+}
+
+// ---------------------------------------------------------------------------
+struct vs_engine {
+    double sr;
+    _Atomic int mic[2], outL[2], outR[2];
+    _Atomic int solo, both, rumble;
+    _Atomic float semis[2], self_level, other_level, trim[2], gate_db, grain_ms;
+    _Atomic int beep_req[2];
+    _Atomic float meter_db[2], out_peak[2];
+    _Atomic int gate_open[2];
+
+    // audio-thread state
+    shifter sh[2];
+    gate gt[2];
+    biquad hp[2];
+    float clean[2][BLOCK], shifted[2][BLOCK], mix[2][BLOCK];
+    float trimS[2], selfS, otherS;
+    double meter_ms[2], peak[2];
+    int beep_left[2];
+    double beep_phase[2];
+};
+
+vs_engine *vs_create(double sr) {
+    vs_engine *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
+    e->sr = sr;
+    for (int v = 0; v < 2; v++) {
+        shifter_init(&e->sh[v], sr);
+        gate_init(&e->gt[v], sr);
+        hp_init(&e->hp[v], sr, 100);
+        sti(&e->mic[v], -1); sti(&e->outL[v], -1); sti(&e->outR[v], -1);
+        stf(&e->trim[v], 1); e->trimS[v] = 1;
+        stf(&e->meter_db[v], -120);
+    }
+    sti(&e->both, 1); sti(&e->rumble, 1);
+    stf(&e->self_level, 0.8f); stf(&e->other_level, 1);
+    e->selfS = 0.8f; e->otherS = 1;
+    stf(&e->gate_db, -100); stf(&e->grain_ms, 40);
+    return e;
+}
+
+void vs_destroy(vs_engine *e) { free(e); }
+
+void vs_set_routing(vs_engine *e, int ma, int mb, int al, int ar, int bl, int br) {
+    sti(&e->mic[0], ma); sti(&e->mic[1], mb);
+    sti(&e->outL[0], al); sti(&e->outR[0], ar);
+    sti(&e->outL[1], bl); sti(&e->outR[1], br);
+}
+void vs_set_mode(vs_engine *e, int solo, int both) { sti(&e->solo, solo); sti(&e->both, both); }
+void vs_set_semitones(vs_engine *e, int who, float st) { stf(&e->semis[who & 1], st); }
+void vs_set_levels(vs_engine *e, float self, float other, float ta, float tb) {
+    stf(&e->self_level, self); stf(&e->other_level, other); stf(&e->trim[0], ta); stf(&e->trim[1], tb);
+}
+void vs_set_noise(vs_engine *e, int rumble, float gate_db) { sti(&e->rumble, rumble); stf(&e->gate_db, gate_db); }
+void vs_set_grain(vs_engine *e, float ms) { stf(&e->grain_ms, ms); }
+void vs_beep(vs_engine *e, int who) { sti(&e->beep_req[who & 1], 1); }
+float vs_meter_db(vs_engine *e, int who) { return ldf(&e->meter_db[who & 1]); }
+int vs_gate_open(vs_engine *e, int who) { return ldi(&e->gate_open[who & 1]); }
+float vs_output_peak(vs_engine *e, int who) { return ldf(&e->out_peak[who & 1]); }
+
+static void process_block(vs_engine *e, const float *const *in, int num_in, float *const *out, int num_out, int off, int n) {
+    const int solo = ldi(&e->solo), both = ldi(&e->both), rumble = ldi(&e->rumble);
+    const float gdb = ldf(&e->gate_db), grain = ldf(&e->grain_ms);
+    const float gsm = 1 - expf(-(float)n / (0.02f * (float)e->sr));   // per-block gain smoothing (~20 ms)
+    const double decay = exp(-n / (0.3 * e->sr));
+
+    // 1. Each person's mic: trim -> meter -> rumble filter -> noise gate.
+    for (int v = 0; v < 2; v++) {
+        if (solo && v == 1) { memset(e->clean[1], 0, sizeof(float) * n); continue; }
+        int ch = ldi(&e->mic[v]);
+        const float *src = (ch >= 0 && ch < num_in && in[ch]) ? in[ch] + off : NULL;
+        float t0 = e->trimS[v], t1 = t0 + (ldf(&e->trim[v]) - t0) * gsm;
+        double sum = 0;
+        float *c = e->clean[v];
+        for (int k = 0; k < n; k++) {
+            float x = src ? src[k] * (t0 + (t1 - t0) * k / n) : 0;
+            sum += (double)x * x;
+            c[k] = rumble ? bq(&e->hp[v], x) : x;
+        }
+        e->trimS[v] = t1;
+        gate_process(&e->gt[v], c, n, gdb);
+        double ms = sum / n;
+        e->meter_ms[v] = ms > e->meter_ms[v] * decay ? ms : e->meter_ms[v] * decay;
+        stf(&e->meter_db[v], (float)(10 * log10(e->meter_ms[v] + 1e-12)));
+        sti(&e->gate_open[v], e->gt[v].g > 0.5);
+    }
+
+    // 2. Pitch shifting. A voice is shifted by the OTHER person's knob (solo: by your own).
+    for (int v = 0; v < (solo ? 1 : 2); v++)
+        shifter_process(&e->sh[v], e->clean[v], e->shifted[v], n, ldf(&e->semis[solo ? 0 : 1 - v]), grain);
+
+    // 3. What each person hears.
+    float s0 = e->selfS, s1 = s0 + (ldf(&e->self_level) - s0) * gsm;
+    float o0 = e->otherS, o1 = o0 + (ldf(&e->other_level) - o0) * gsm;
+    for (int x = 0; x < 2; x++) {
+        float *m = e->mix[x];
+        if (solo) {
+            if (x == 0) for (int k = 0; k < n; k++) m[k] = e->shifted[0][k] * (s0 + (s1 - s0) * k / n);
+            else memset(m, 0, sizeof(float) * n);
+        } else {
+            const float *self = both ? e->shifted[x] : e->clean[x];
+            const float *other = e->shifted[1 - x];
+            for (int k = 0; k < n; k++) {
+                float fr = (float)k / n;
+                m[k] = self[k] * (s0 + (s1 - s0) * fr) + other[k] * (o0 + (o1 - o0) * fr);
+            }
+        }
+        // Test beep: 0.4 s, 660 Hz for A, 440 Hz for B.
+        if (atomic_exchange_explicit(&e->beep_req[x], 0, memory_order_relaxed)) e->beep_left[x] = (int)(0.4 * e->sr);
+        if (e->beep_left[x] > 0) {
+            double f = x == 0 ? 660 : 440, total = 0.4 * e->sr;
+            for (int k = 0; k < n && e->beep_left[x] > 0; k++, e->beep_left[x]--) {
+                double pos = total - e->beep_left[x];
+                double env = fmin(1, fmin(pos, e->beep_left[x]) / (0.02 * e->sr));
+                m[k] += (float)(0.25 * env * sin(e->beep_phase[x]));
+                e->beep_phase[x] += 2 * M_PI * f / e->sr;
+            }
+        }
+        double pk = 0;
+        for (int k = 0; k < n; k++) { m[k] = soft(m[k]); float a = fabsf(m[k]); if (a > pk) pk = a; }
+        e->peak[x] = pk > e->peak[x] * decay ? pk : e->peak[x] * decay;
+        stf(&e->out_peak[x], (float)e->peak[x]);
+    }
+    e->selfS = s1; e->otherS = o1;
+
+    // 4. Route to output channels.
+    for (int x = 0; x < 2; x++) {
+        int l = ldi(&e->outL[x]), r = ldi(&e->outR[x]);
+        if (l >= 0 && l < num_out && out[l]) for (int k = 0; k < n; k++) out[l][off + k] += e->mix[x][k];
+        if (r >= 0 && r != l && r < num_out && out[r]) for (int k = 0; k < n; k++) out[r][off + k] += e->mix[x][k];
+    }
+}
+
+void vs_process(vs_engine *e, const float *const *in, int num_in, float *const *out, int num_out, int frames) {
+    for (int c = 0; c < num_out; c++) if (out[c]) memset(out[c], 0, sizeof(float) * frames);
+    for (int off = 0; off < frames; off += BLOCK) {
+        int n = frames - off < BLOCK ? frames - off : BLOCK;
+        process_block(e, in, num_in, out, num_out, off, n);
+    }
+}
