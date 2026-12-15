@@ -19,6 +19,12 @@ struct VoiceSwapApp: App {
             ContentView().environmentObject(model)
         }
         .defaultSize(width: 1280, height: 800)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button(model.operatorMode ? "Guest Mode" : "Setup…") { model.operatorMode.toggle() }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 }
 
@@ -31,15 +37,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate(ignoringOtherApps: true)
+        Theme.registerFonts()
         // Z/X and N/M turn the knobs from the keyboard.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let mods = event.modifierFlags.intersection([.command, .control, .option])
+            if mods.isEmpty, event.keyCode == 53 { AppModel.shared.operatorMode = false; return nil }   // Esc
             if mods.isEmpty, let c = event.charactersIgnoringModifiers, AppModel.shared.handleKey(c) { return nil }
             return event
         }
         if let i = arguments.firstIndex(of: "--snapshot"), i + 1 < arguments.count {
             let path = arguments[i + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                if arguments.contains("--guest") { AppModel.shared.operatorMode = false }
+                if let v = arguments.firstIndex(of: "--knobs"), v + 2 < arguments.count {
+                    AppModel.shared.setKnob(0, Double(arguments[v + 1]) ?? 0); AppModel.shared.setKnob(1, Double(arguments[v + 2]) ?? 0)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
                 if let view = NSApp.windows.first(where: { $0.isVisible })?.contentView,
                    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)

@@ -12,10 +12,10 @@ struct SetupView: View {
 
             if !model.warnings.isEmpty || !solo {
                 Section {
-                    ForEach(model.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.yellow) }
-                    if !solo { Button("Swap A ⇄ B") { model.swapPeople() } }
+                    ForEach(model.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.ink) }
+                    if !solo { Button("Swap A ⇄ B") { model.swapPeople() }.buttonStyle(InkButtonStyle()) }
                 } footer: {
-                    Text("Identical headsets are numbered by the USB port they're plugged into, and a headset's mic and headphones share a number. Picking a mic also picks that headset's headphones. While running, talk into a headset to see its meter move, and use Beep to hear which headphones play.")
+                    Text("Identical headsets are numbered by the USB port they're plugged into, and a headset's mic and headphones share a number. Picking a mic also picks that headset's headphones. While running, talk into a headset to see its mic level move, and use Beep to hear which headphones play.")
                 }
             }
 
@@ -36,7 +36,7 @@ struct SetupView: View {
                 Toggle("Rumble filter (cuts below 100 Hz)", isOn: $model.settings.rumble)
                 slider("Noise gate", $model.settings.gateDb, -70...(-15), step: 1) { $0 <= -70 ? "off" : "\(Int($0)) dB" }
             } header: { Text("Background noise") } footer: {
-                Text("The noise gate mutes a mic while nobody is talking into it. Raise it until the white mark on the mic meter sits just above the room noise but below speech.")
+                Text("The noise gate mutes a mic while nobody is talking into it. Raise it until the black mark on the mic level sits just above the room noise but below speech.")
             }
 
             Section {
@@ -47,12 +47,13 @@ struct SetupView: View {
                 Toggle("Start audio when the app opens", isOn: $model.settings.autoStart)
                 LabeledContent("MIDI knobs", value: midiText)
             } header: { Text("Exhibit") } footer: {
-                Text("A smaller buffer means less delay; raise it if you hear crackles. For an unattended exhibit, turn on auto-start and use View → Enter Full Screen.")
+                Text("A smaller buffer means less delay; raise it if you hear crackles. For an unattended exhibit, turn on auto-start (the app then opens in guest mode) and use View → Enter Full Screen.")
             }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .background(appBackground)
+        .background(Theme.paper)
+        .font(Theme.type(13))
     }
 
     private var midiText: String {
@@ -90,6 +91,16 @@ struct SetupView: View {
                 }
             }
             slider("Mic trim", who == 0 ? $model.settings.trimA : $model.settings.trimB, 0...4) { String(format: "%.2f×", $0) }
+            LabeledContent("Mic level") {
+                MeterView(db: model.micDb[who], gateDb: model.settings.gateDb, gateOpen: model.gateOpen[who])
+            }
+            HStack {
+                Button("Beep") { model.beep(who) }.buttonStyle(InkButtonStyle()).disabled(!model.running)
+                Button(model.midiLearn == who ? "Turn a MIDI knob…" : "Map MIDI knob") {
+                    model.midiLearn = model.midiLearn == who ? nil : who
+                }
+                .buttonStyle(InkButtonStyle(filled: model.midiLearn == who))
+            }
         }
     }
 

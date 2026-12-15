@@ -19,6 +19,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var micDb: [Double] = [-120, -120]
     @Published private(set) var gateOpen: [Bool] = [true, true]
     @Published var midiLearn: Int?
+    /// Operator mode shows setup controls; guest mode shows only the waves. ⌘, toggles, Esc returns to guests.
+    @Published var operatorMode = false
 
     private var engine: OpaquePointer?
     private var io: OpaquePointer?
@@ -33,6 +35,7 @@ final class AppModel: ObservableObject {
         refreshDevices()
         watcher = DeviceWatcher { [weak self] in self?.devicesChanged() }
         startMIDI()
+        operatorMode = !settings.autoStart
         if settings.autoStart { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.start() } }
     }
 
@@ -333,6 +336,7 @@ final class AppModel: ObservableObject {
         case "x": setKnob(0, knob[0] + step)
         case "n": setKnob(1, knob[1] - step)
         case "m": setKnob(1, knob[1] + step)
+        case " ": toggle()
         default: return false
         }
         return true

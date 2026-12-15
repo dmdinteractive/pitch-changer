@@ -45,6 +45,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# Fonts (optional): put Courier Prime .ttf files in mac/Resources/Fonts to use the Palace of Delights typeface.
+if compgen -G "Resources/Fonts/*.ttf" > /dev/null; then
+  mkdir -p "$APP/Contents/Resources/Fonts"
+  cp Resources/Fonts/*.ttf "$APP/Contents/Resources/Fonts/"
+fi
+
 # Ad-hoc signature so macOS can remember the microphone permission.
 codesign --force --sign - "$APP"
 mkdir -p build
